@@ -16,6 +16,9 @@ const MILESTONES = new Set([
   'run.failed', 'report.generated', 'report.exported',
 ]);
 
+/** 纯文本对话会话：没有简历、没有流水线，界面按对话处理。 */
+const WORKSPACE_CHAT_SEED = 'workspace-chat';
+
 const AGENT_NAMES: Record<string, string> = {
   coordinator: '伯乐', profiler: '画像师', fetcher: '探马', parser: '录事',
   assessor: '相马官', auditor: '监军', advisor: '谋士',
@@ -189,8 +192,11 @@ export function ChatView({ jobId, hidden }: { jobId: string; hidden: boolean }):
   const job = snapshot.job ?? {};
   const queryClient = useQueryClient();
   const focusCandidate = useUiStore((state) => state.focusCandidate);
-  const { data: report } = useReport(jobId);
-  useRunStream(jobId, queryClient);
+  const chatOnly = job.seed === WORKSPACE_CHAT_SEED;
+  // 等 run 数据回来再决定：对话会话不请求报告，避免打开会话就 404。
+  const { data: report } = useReport(jobId, Boolean(runData) && !chatOnly);
+  // 对话会话没有运行态和报告：不连 SSE（只会 404 重连），也不请求报告（只会 404）。
+  useRunStream(jobId, queryClient, Boolean(runData) && !chatOnly);
   const streamingText = useStreamingText();
   const streamingPreview = useStreamingPreview();
   const [draft, setDraft] = useState('');
@@ -276,8 +282,8 @@ export function ChatView({ jobId, hidden }: { jobId: string; hidden: boolean }):
     inputRef.current?.focus();
   };
 
-  const send = async (): Promise<void> => {
-    const content = (inputRef.current?.innerText ?? '').replace(/\u00a0/g, ' ').trim();
+  const send = async (override?: string): Promise<void> => {
+    const content = (override ?? inputRef.current?.innerText ?? '').replace(/\u00a0/g, ' ').trim();
     if (sending) { setNotice('伯乐正在回复，请稍候再发送'); return; }
     const el = inputRef.current;
     const ready = chatUploads.filter((item) => item.status === 'uploaded' && item.uploadId);
@@ -323,6 +329,16 @@ export function ChatView({ jobId, hidden }: { jobId: string; hidden: boolean }):
   const uploadsRef = useRef(chatUploads);
   uploadsRef.current = chatUploads;
 
+  // 首页用纯文本建好会话后，首条消息交给这里发送：走同一套等待气泡、失败回填和刷新。
+  const autoSentFor = useRef('');
+  useEffect(() => {
+    if (hidden || autoSentFor.current === jobId) return;
+    const text = useUiStore.getState().takePendingComposer(jobId);
+    if (!text) return;
+    autoSentFor.current = jobId;
+    void sendRef.current(text);
+  }, [hidden, jobId]);
+
   // 焦点不在输入框时（例如点过聊天区或发送按钮），回车也能发送。
   useEffect(() => {
     if (hidden) return;
@@ -364,7 +380,7 @@ export function ChatView({ jobId, hidden }: { jobId: string; hidden: boolean }):
       .map((event) => payloadOf(event).filename)
       .filter((name): name is string => typeof name === 'string' && name.length > 0))];
 
-    if (job.seed !== 'workspace-chat') {
+    if (job.seed !== WORKSPACE_CHAT_SEED) {
       parts.push(
         <Message key="requirements" kind="user" name="HR" time={formatClock(job.created_ts)}>
           <div className="msg-text">{job.requirements ?? ''}</div>
@@ -574,7 +590,7 @@ export function ChatView({ jobId, hidden }: { jobId: string; hidden: boolean }):
                 role="textbox"
                 aria-multiline="true"
                 spellCheck
-                data-placeholder="回答 HITL 问题，或点击上方选项…"
+                data-placeholder={chatOnly ? '继续问我，或直接描述招聘需求…' : '回答 HITL 问题，或点击上方选项…'}
               />
             </div>
           </div>
